@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=contain">
+  <title>菜鸟收银员 · ASTC 苹果测试版</title>
+  <link rel="shortcut icon" href="TemplateData/favicon.ico">
+  <link rel="stylesheet" href="TemplateData/style.css">
+  <link rel="manifest" href="manifest.webmanifest">
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #231f20; }
+    #unity-container { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+    #unity-canvas { display: block; touch-action: none; }
+    #ipad-diagnostics {
+      position: fixed; z-index: 9999; left: 12px; bottom: 12px;
+      max-width: calc(100% - 24px); box-sizing: border-box;
+      padding: 10px 12px; background: rgba(20, 20, 20, 0.90);
+      color: #fff; border: 1px solid rgba(255,255,255,.25);
+      border-radius: 8px; font: 13px/1.5 -apple-system, BlinkMacSystemFont, sans-serif;
+      white-space: pre-wrap; overflow-wrap: break-word;
+      max-height: 45%; overflow-y: auto; pointer-events: none;
+    }
+    #ipad-diagnostics[hidden] { display: none; }
+    #unity-warning { z-index: 100; }
+  </style>
+</head>
+<body>
+  <div id="unity-container">
+    <canvas id="unity-canvas" width="1280" height="720" tabindex="-1"></canvas>
+    <div id="unity-loading-bar">
+      <div id="unity-logo"></div>
+      <div id="unity-progress-bar-empty"><div id="unity-progress-bar-full"></div></div>
+    </div>
+    <div id="unity-warning"></div>
+  </div>
+  <div id="ipad-diagnostics" aria-live="polite">正在初始化 ASTC 苹果测试版…</div>
+  <noscript>请启用 JavaScript 后重新打开游戏。</noscript>
+  <script>
+    (function () {
+      "use strict";
+      var container = document.getElementById("unity-container");
+      var canvas = document.getElementById("unity-canvas");
+      var loadingBar = document.getElementById("unity-loading-bar");
+      var progressBarFull = document.getElementById("unity-progress-bar-full");
+      var warningBanner = document.getElementById("unity-warning");
+      var diagnostics = document.getElementById("ipad-diagnostics");
+
+      var startedAt = Date.now();
+      var lastProgressAt = startedAt;
+      var progressValue = 0;
+      var stage = "准备加载";
+      var ready = false;
+      var hasError = false;
+      var lastError = "";
+      var stalled = false;
+      var shaderDetail = "";
+      var probeStatus = "未安装";
+      var workerStatus = "准备检查";
+      var actualGL = "等待 Unity 创建图形上下文";
+
+      function sizeCanvas() {
+        var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 1280;
+        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 720;
+        var width = Math.max(1, Math.floor(Math.min(viewportWidth, viewportHeight * 16 / 9)));
+        var height = Math.max(1, Math.floor(width * 9 / 16));
+        container.style.width = width + "px";
+        container.style.height = height + "px";
+        canvas.style.width = width + "px";
+        canvas.style.height = height + "px";
+      }
+
+      function serviceWorkerState() {
+        try {
+          if (!("serviceWorker" in navigator)) { return "不可用"; }
+          var controller = navigator.serviceWorker.controller;
+          if (!controller) { return workerStatus + "；本页无控制器"; }
+          var expected = new URL("ServiceWorker.js", window.location.href).href;
+          return workerStatus + (controller.scriptURL === expected ?
+            "；本版独立控制器" : "；由上级缓存代理控制");
+        } catch (e) { return workerStatus; }
+      }
+
+      function updateDiagnostics() {
+        if (ready && !hasError) {
+          diagnostics.hidden = true;
+          return;
+        }
+        diagnostics.hidden = false;
+        var elapsed = Math.floor((Date.now() - startedAt) / 1000);
+        var text = "ASTC 苹果测试版｜" + stage +
+          "\n加载进度：" + Math.round(progressValue * 100) + "%｜" + elapsed + " 秒" +
+          "\n屏幕 DPR：" + (window.devicePixelRatio || 1) +
+          "；测试渲染 DPR：1；画布：" + canvas.width + " × " + canvas.height +
+          "\nService Worker：" + serviceWorkerState();
+        if (stalled && !ready && !hasError) {
+          text += "\n超过 45 秒进度未更新；若一直不动，请截图反馈。";
+        }
+        text += "\n图形接口：" + actualGL + "\nShader 诊断：" + probeStatus;
+        if (shaderDetail) { text += "\n" + shaderDetail; }
+        if (lastError) { text += "\n错误：" + lastError; }
+        diagnostics.textContent = text;
+      }
+
+      function reportError(label, error) {
+        var message = error && error.message ? error.message : String(error || "未提供详细信息");
+        hasError = true;
+        stage = label;
+        lastError = message.slice(0, 1800);
+        updateDiagnostics();
+      }
+
+      function unityShowBanner(msg, type) {
+        var div = document.createElement("div");
+        div.textContent = String(msg);
+        div.style.padding = "10px";
+        div.style.background = type === "error" ? "#f44336" : "#ffdf65";
+        div.style.color = "#141414";
+        warningBanner.appendChild(div);
+        warningBanner.style.display = "block";
+        if (type === "error") {
+          reportError("Unity 加载或运行错误", msg);
+        } else {
+          window.setTimeout(function () {
+            if (div.parentNode === warningBanner) { warningBanner.removeChild(div); }
+            if (!warningBanner.children.length) { warningBanner.style.display = "none"; }
+          }, 5000);
+        }
+      }
+
+      window.addEventListener("resize", function () {
+        sizeCanvas();
+        updateDiagnostics();
+      });
+      sizeCanvas();
+
+      canvas.addEventListener("webglcontextlost", function (event) {
+        reportError("WebGL 渲染上下文丢失", event.statusMessage || "Safari 或系统停止了 WebGL 图形上下文。");
+      }, false);
+
+      canvas.addEventListener("webglcontextrestored", function () {
+        stage = "WebGL 上下文已恢复";
+        updateDiagnostics();
+      }, false);
+
+      window.addEventListener("error", function (event) {
+        if (event.message) {
+          reportError("JavaScript 运行错误", event.message);
+        }
+      });
+
+      window.addEventListener("unhandledrejection", function (event) {
+        reportError("异步加载或运行错误", event.reason);
+      });
+
+      function glErrorName(code) {
+        switch (code) {
+          case 0: return "NO_ERROR";
+          case 1280: return "INVALID_ENUM";
+          case 1281: return "INVALID_VALUE";
+          case 1282: return "INVALID_OPERATION";
+          case 1285: return "OUT_OF_MEMORY";
+          case 1286: return "INVALID_FRAMEBUFFER_OPERATION";
+          case 37442: return "CONTEXT_LOST_WEBGL";
+          default: return "未知状态 " + code;
+        }
+      }
+
+      function installShaderProbe(contextType, name) {
+        if (!contextType || !contextType.prototype) { return false; }
+        try {
+          var prototype = contextType.prototype;
+          var original = prototype.createShader;
+          if (typeof original !== "function") { return false; }
+          if (original.ipadDiagnosticProbe === true) { return true; }
+
+          var wrapped = function (type) {
+            var shader = original.apply(this, arguments);
+            if (shader === null) {
+              try {
+                var lost = "未知";
+                var errorCode = "未取得";
+                var shaderType = "未知";
+                try {
+                  lost = this.isContextLost() ? "YES" : "NO";
+                } catch (e) {}
+                try {
+                  errorCode = glErrorName(this.getError());
+                } catch (e) {}
+                if (type === 35633) { shaderType = "VERTEX_SHADER"; }
+                else if (type === 35632) { shaderType = "FRAGMENT_SHADER"; }
+                if (!shaderDetail) { shaderDetail = "GL.createShader 返回 null" +
+                  "\nGL 接口：" + name +
+                  "\nContext lost: " + lost +
+                  "\nGL error: " + errorCode +
+                  "\nShader type: " + shaderType + " (" + type + ")" +
+                  "\n绘图缓冲区：" + this.drawingBufferWidth + " × " + this.drawingBufferHeight; }
+                reportError("Shader 创建失败", "请关闭 Unity 弹窗后截图此诊断。");
+              } catch (e) {}
+            }
+            return shader;
+          };
+          wrapped.ipadDiagnosticProbe = true;
+          prototype.createShader = wrapped;
+          return prototype.createShader === wrapped;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      // Observe the context created by Unity itself; never create a test GPU context.
+      try {
+        var originalGetContext = canvas.getContext;
+        canvas.getContext = function (kind) {
+          var ctx = originalGetContext.apply(this, arguments);
+          if (ctx && (kind === "webgl2" || kind === "webgl" || kind === "experimental-webgl")) {
+            try {
+              var extensions = ctx.getSupportedExtensions();
+              var astc = extensions && extensions.indexOf("WEBGL_compressed_texture_astc") !== -1;
+              actualGL = kind + "；ASTC 扩展：" + (extensions ? (astc ? "YES" : "NO") : "未知");
+              updateDiagnostics();
+            } catch (e) {}
+          }
+          return ctx;
+        };
+      } catch (e) {}
+
+      var probe1 = installShaderProbe(window.WebGLRenderingContext, "WebGL 1");
+      var probe2 = installShaderProbe(window.WebGL2RenderingContext, "WebGL 2");
+      probeStatus = "WebGL1 " + (probe1 ? "OK" : "不可用") +
+        " / WebGL2 " + (probe2 ? "OK" : "不可用");
+
+      var buildUrl = "Build";
+      var loaderUrl = buildUrl + "/Cashier_PWA_1.0_ASTC.loader.js";
+      var config = {
+        arguments: [],
+        dataUrl: buildUrl + "/Cashier_PWA_1.0_ASTC.data.unityweb",
+        frameworkUrl: buildUrl + "/Cashier_PWA_1.0_ASTC.framework.js.unityweb",
+        codeUrl: buildUrl + "/Cashier_PWA_1.0_ASTC.wasm.unityweb",
+        symbolsUrl: buildUrl + "/Cashier_PWA_1.0_ASTC.symbols.json.unityweb",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "DefaultCompany",
+        productName: "菜鸟收银员",
+        productVersion: "1.0",
+        devicePixelRatio: 1,
+        showBanner: unityShowBanner,
+        errorHandler: function (err, url, line) {
+          reportError("Unity 运行错误", err);
+          return false;
+        }
+      };
+
+      loadingBar.style.display = "block";
+      stage = "准备加载";
+      updateDiagnostics();
+
+      var monitor = window.setInterval(function () {
+        if (ready || hasError) {
+          window.clearInterval(monitor);
+          return;
+        }
+        stalled = Date.now() - lastProgressAt > 45000;
+        updateDiagnostics();
+      }, 1000);
+
+      var script = document.createElement("script");
+      script.src = loaderUrl;
+
+      script.onerror = function () {
+        reportError("Loader 文件加载失败", loaderUrl);
+      };
+
+      script.onload = function () {
+        if (typeof createUnityInstance !== "function") {
+          reportError("Loader 初始化失败", "createUnityInstance 不存在，可能是 Loader 执行失败。");
+          return;
+        }
+        stage = "Unity 下载、解压与初始化";
+        lastProgressAt = Date.now();
+        updateDiagnostics();
+        try {
+          createUnityInstance(canvas, config, function (progress) {
+            if (progress !== progressValue) {
+              progressValue = progress;
+              lastProgressAt = Date.now();
+              stalled = false;
+            }
+            progressBarFull.style.width = (100 * progress) + "%";
+            if (!hasError) { updateDiagnostics(); }
+          }).then(function (unityInstance) {
+            ready = true;
+            progressValue = 1;
+            loadingBar.style.display = "none";
+            stage = "游戏已启动";
+            window.clearInterval(monitor);
+            updateDiagnostics();
+          }).catch(function (error) {
+            reportError("Unity 启动失败", error);
+          });
+        } catch (error) {
+          reportError("Unity 初始化异常", error);
+        }
+      };
+      var launchStarted = false;
+      function launch() {
+        if (launchStarted) { return; }
+        launchStarted = true;
+        stage = "加载 Unity Loader";
+        lastProgressAt = Date.now();
+        updateDiagnostics();
+        document.body.appendChild(script);
+      }
+
+      // Register only under the intended child folder. Never change the original
+      // project's root worker, CacheStorage, or local save data.
+      if ("serviceWorker" in navigator &&
+          /\/ipad-astc\/(?:index\.html)?$/.test(window.location.pathname)) {
+        stage = "准备独立测试入口";
+        workerStatus = "正在启动独立网络代理";
+        updateDiagnostics();
+        var expectedWorker = new URL("ServiceWorker.js", window.location.href).href;
+        var waitTimer = window.setTimeout(function () {
+          workerStatus = "等待独立代理超时，直接启动";
+          launch();
+        }, 5000);
+        function checkController() {
+          var ctrl = navigator.serviceWorker.controller;
+          if (ctrl && ctrl.scriptURL === expectedWorker) {
+            window.clearTimeout(waitTimer);
+            workerStatus = "独立网络代理已启动";
+            launch();
+          }
+        }
+        navigator.serviceWorker.addEventListener("controllerchange", checkController);
+        navigator.serviceWorker.register("./ServiceWorker.js", {scope: "./"}).then(function () {
+          checkController();
+        }).catch(function () {
+          window.clearTimeout(waitTimer);
+          workerStatus = "独立代理不可用，直接启动";
+          launch();
+        });
+      } else {
+        workerStatus = "本地或非指定目录；不注册缓存代理";
+        launch();
+      }
+    }());
+  </script>
+</body>
+</html>
